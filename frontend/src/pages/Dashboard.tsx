@@ -24,7 +24,7 @@ import {
   MessageSquare,
   Activity,
   BarChart3,
-  Database,
+  TrendingUp,
   Flame
 } from 'lucide-react';
 
@@ -43,7 +43,7 @@ interface Interaccion {
   timestamp: string;
 }
 
-interface ResumenMySQL {
+interface ResumenHistorico {
   total_usuarios: number;
   activos: number;
   en_riesgo: number;
@@ -52,17 +52,15 @@ interface ResumenMySQL {
   sentimiento_historico_mysql: number;
 }
 
-interface PlataformaMySQL {
+interface PlataformaHistorica {
   plataforma: string;
   cantidad: number;
 }
 
-interface BitacoraEvento {
+interface ActividadEvento {
   id: string;
-  origen: 'REST' | 'WS';
-  metodoHttp: string;
-  codigoHttp: string;
-  accion: 'HISTÓRICO' | 'CREADA' | 'ACTUALIZADA' | 'ELIMINADA' | 'CUARENTENA';
+  categoria: 'HISTÓRICO' | 'NUEVO' | 'ACTUALIZADO' | 'ELIMINADO' | 'REVISIÓN';
+  titulo: string;
   detalle: string;
   hora: string;
 }
@@ -73,17 +71,14 @@ const COLORES_ESTATUS = ['#10b981', '#f59e0b', '#ef4444'];
 export const Dashboard: React.FC = () => {
   const { usuario, token, logout } = useAuth();
 
-  // Estado histórico desde Aiven for MySQL (REST)
-  const [resumen, setResumen] = useState<ResumenMySQL | null>(null);
-  const [porPlataforma, setPorPlataforma] = useState<PlataformaMySQL[]>([]);
-
-  // Estado dinámico desde Firebase Firestore (REST inicial + Socket.IO en vivo)
+  const [resumen, setResumen] = useState<ResumenHistorico | null>(null);
+  const [porPlataforma, setPorPlataforma] = useState<PlataformaHistorica[]>([]);
   const [interacciones, setInteracciones] = useState<Interaccion[]>([]);
-  const [conectadoWS, setConectadoWS] = useState<boolean>(false);
-  const [bitacora, setBitacora] = useState<BitacoraEvento[]>([]);
+  const [enLinea, setEnLinea] = useState<boolean>(false);
+  const [actividad, setActividad] = useState<ActividadEvento[]>([]);
 
-  const registrarEvento = (evento: Omit<BitacoraEvento, 'id' | 'hora'>) => {
-    setBitacora((prev) => [
+  const registrarEvento = (evento: Omit<ActividadEvento, 'id' | 'hora'>) => {
+    setActividad((prev) => [
       {
         ...evento,
         id: `${Date.now()}-${Math.random()}`,
@@ -94,7 +89,7 @@ export const Dashboard: React.FC = () => {
   };
 
   // =========================================================================
-  // 1. CONSUMO DE INFORMACIÓN HISTÓRICA MEDIANTE API REST (NUBE)
+  // 1. CARGA DE DATOS HISTÓRICOS DE LA COMUNIDAD
   // =========================================================================
   useEffect(() => {
     const cargarDatosHistoricos = async () => {
@@ -113,11 +108,9 @@ export const Dashboard: React.FC = () => {
           setResumen(dataU.datos);
           setPorPlataforma(dataU.por_plataforma || []);
           registrarEvento({
-            origen: 'REST',
-            metodoHttp: 'GET /api/usuarios/resumen',
-            codigoHttp: '200 OK',
-            accion: 'HISTÓRICO',
-            detalle: `Padrón histórico cargado desde Aiven MySQL (${dataU.datos?.total_usuarios ?? 0} miembros)`
+            categoria: 'HISTÓRICO',
+            titulo: 'Padrón de miembros sincronizado',
+            detalle: `Se cargaron ${dataU.datos?.total_usuarios ?? 0} miembros registrados en la comunidad`
           });
         }
 
@@ -125,15 +118,13 @@ export const Dashboard: React.FC = () => {
           const dataI = await resInteracciones.json();
           setInteracciones(dataI.interacciones || []);
           registrarEvento({
-            origen: 'REST',
-            metodoHttp: 'GET /api/interacciones?limite=1000',
-            codigoHttp: '200 OK',
-            accion: 'HISTÓRICO',
-            detalle: `Histórico cargado desde Firebase Firestore (${dataI.total ?? 0} interacciones válidas)`
+            categoria: 'HISTÓRICO',
+            titulo: 'Historial de actividad cargado',
+            detalle: `${dataI.total ?? 0} interacciones recientes disponibles para análisis`
           });
         }
       } catch (err) {
-        console.error('Error al cargar histórico REST:', err);
+        console.error('Error al cargar datos:', err);
       }
     };
 
@@ -143,7 +134,7 @@ export const Dashboard: React.FC = () => {
   }, [token]);
 
   // =========================================================================
-  // 2. ACTUALIZACIONES DINÁMICAS EN TIEMPO REAL MEDIANTE WEBSOCKETS
+  // 2. ACTUALIZACIONES AUTOMÁTICAS EN TIEMPO REAL
   // =========================================================================
   useEffect(() => {
     if (!token) return;
@@ -152,25 +143,21 @@ export const Dashboard: React.FC = () => {
       auth: { token }
     });
 
-    socket.on('connect', () => setConectadoWS(true));
-    socket.on('disconnect', () => setConectadoWS(false));
+    socket.on('connect', () => setEnLinea(true));
+    socket.on('disconnect', () => setEnLinea(false));
 
-    // Evento POST -> 201 Created
     socket.on('interaccion:creada', (nueva: Interaccion) => {
       setInteracciones((prev) => [
         nueva,
         ...prev.filter((item) => item.id_interaccion !== nueva.id_interaccion)
       ]);
       registrarEvento({
-        origen: 'WS',
-        metodoHttp: 'POST /api/interacciones',
-        codigoHttp: '201 Created',
-        accion: 'CREADA',
-        detalle: `ID ${nueva.id_interaccion} | Canal: ${nueva.canal} | Tema: ${nueva.tema} | Sentimiento: ${nueva.sentimiento}`
+        categoria: 'NUEVO',
+        titulo: `Nueva participación en ${nueva.canal}`,
+        detalle: `Tema: ${nueva.tema} · Valoración de sentimiento: ${nueva.sentimiento}`
       });
     });
 
-    // Evento PUT -> 200 OK
     socket.on('interaccion:actualizada', (actualizada: Interaccion) => {
       setInteracciones((prev) =>
         prev.map((item) =>
@@ -178,36 +165,28 @@ export const Dashboard: React.FC = () => {
         )
       );
       registrarEvento({
-        origen: 'WS',
-        metodoHttp: `PUT /api/interacciones/${actualizada.id_interaccion}`,
-        codigoHttp: '200 OK',
-        accion: 'ACTUALIZADA',
-        detalle: `ID ${actualizada.id_interaccion} modificada | Nuevo sentimiento: ${actualizada.sentimiento} | Tema: ${actualizada.tema}`
+        categoria: 'ACTUALIZADO',
+        titulo: `Participación actualizada (${actualizada.id_interaccion})`,
+        detalle: `Tema: ${actualizada.tema} · Nuevo sentimiento: ${actualizada.sentimiento}`
       });
     });
 
-    // Evento DELETE -> 200 OK
     socket.on('interaccion:eliminada', ({ id_interaccion }: { id_interaccion: string }) => {
       setInteracciones((prev) =>
         prev.filter((item) => item.id_interaccion !== id_interaccion)
       );
       registrarEvento({
-        origen: 'WS',
-        metodoHttp: `DELETE /api/interacciones/${id_interaccion}`,
-        codigoHttp: '200 OK',
-        accion: 'ELIMINADA',
-        detalle: `ID ${id_interaccion} eliminada de Firestore; métricas recalculadas automáticamente`
+        categoria: 'ELIMINADO',
+        titulo: `Registro retirado (${id_interaccion})`,
+        detalle: 'Las métricas y gráficas se actualizaron automáticamente'
       });
     });
 
-    // Evento POST Cuarentena -> 422 Unprocessable Entity
     socket.on('cuarentena:registrada', (reg: any) => {
       registrarEvento({
-        origen: 'WS',
-        metodoHttp: 'POST /api/interacciones',
-        codigoHttp: '422 Cuarentena',
-        accion: 'CUARENTENA',
-        detalle: `Registro ${reg.id_interaccion} aislado (usuario '${reg.id_usuario_reportado}' inexistente en MySQL)`
+        categoria: 'REVISIÓN',
+        titulo: 'Registro enviado a revisión',
+        detalle: `El usuario '${reg.id_usuario_reportado}' no figura en el padrón oficial`
       });
     });
 
@@ -217,11 +196,11 @@ export const Dashboard: React.FC = () => {
   }, [token]);
 
   // =========================================================================
-  // 3. CÁLCULO MATEMÁTICO DINÁMICO DE INDICADORES (KPIs)
+  // 3. CÁLCULO DE INDICADORES CLAVE
   // =========================================================================
   const kpisDinamicos = useMemo(() => {
-    const N = interacciones.length;
-    if (N === 0) {
+    const totalN = interacciones.length;
+    if (totalN === 0) {
       return {
         totalN: 0,
         sentimientoPromedio: 0,
@@ -230,18 +209,15 @@ export const Dashboard: React.FC = () => {
       };
     }
 
-    // S_prom = (1 / N) * sum(s_i)
     const sumaSentimiento = interacciones.reduce(
       (acc, item) => acc + (Number(item.sentimiento) || 0),
       0
     );
-    const sentimientoPromedio = sumaSentimiento / N;
+    const sentimientoPromedio = sumaSentimiento / totalN;
 
-    // T_pos = (N_{s > 0.2} / N) * 100
     const positivas = interacciones.filter((item) => Number(item.sentimiento) > 0.2).length;
-    const tasaPositiva = (positivas / N) * 100;
+    const tasaPositiva = (positivas / totalN) * 100;
 
-    // L_prom = (1 / N_txt) * sum(len(texto_j))
     const conTexto = interacciones.filter((item) => item.texto && item.texto.trim().length > 0);
     const sumaCaracteres = conTexto.reduce(
       (acc, item) => acc + (item.longitud_texto ?? item.texto!.trim().length),
@@ -250,7 +226,7 @@ export const Dashboard: React.FC = () => {
     const densidadTextual = conTexto.length > 0 ? sumaCaracteres / conTexto.length : 0;
 
     return {
-      totalN: N,
+      totalN,
       sentimientoPromedio,
       tasaPositiva,
       densidadTextual
@@ -258,7 +234,7 @@ export const Dashboard: React.FC = () => {
   }, [interacciones]);
 
   // =========================================================================
-  // 4. DATOS PROCESADOS PARA GRÁFICAS DINÁMICAS (BARRAS, DONA Y MAPA DE CALOR)
+  // 4. DATOS PROCESADOS PARA GRÁFICAS
   // =========================================================================
   const datosPorCanal = useMemo(() => {
     const conteo: Record<string, { canal: string; total: number; sumaSent: number }> = {};
@@ -286,7 +262,6 @@ export const Dashboard: React.FC = () => {
     return Object.entries(conteo).map(([name, value]) => ({ name, value }));
   }, [interacciones]);
 
-  // Matriz para Mapa de Calor (Canal x Tema)
   const mapaCalor = useMemo(() => {
     const canales = Array.from(new Set(interacciones.map((i) => i.canal))).sort();
     const temasConteo: Record<string, number> = {};
@@ -294,7 +269,6 @@ export const Dashboard: React.FC = () => {
       const t = i.tema || 'general';
       temasConteo[t] = (temasConteo[t] || 0) + 1;
     });
-    // Top 6 temas más activos para mantener claridad visual
     const temas = Object.entries(temasConteo)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
@@ -322,8 +296,7 @@ export const Dashboard: React.FC = () => {
     return { canales, temas, matriz, maxValor };
   }, [interacciones]);
 
-  // Datos históricos para Gráfica de Dona de Estatus en MySQL
-  const datosEstatusMySQL = useMemo(() => {
+  const datosEstatusHistorico = useMemo(() => {
     if (!resumen) return [];
     return [
       { name: 'Activos', value: Number(resumen.activos) || 0 },
@@ -332,17 +305,17 @@ export const Dashboard: React.FC = () => {
     ];
   }, [resumen]);
 
-  const badgeColor = (accion: BitacoraEvento['accion']) => {
-    switch (accion) {
+  const badgeColor = (categoria: ActividadEvento['categoria']) => {
+    switch (categoria) {
       case 'HISTÓRICO':
         return 'bg-slate-700/60 text-slate-200 border-slate-600';
-      case 'CREADA':
+      case 'NUEVO':
         return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
-      case 'ACTUALIZADA':
+      case 'ACTUALIZADO':
         return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
-      case 'ELIMINADA':
+      case 'ELIMINADO':
         return 'bg-red-500/20 text-red-300 border-red-500/30';
-      case 'CUARENTENA':
+      case 'REVISIÓN':
         return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
     }
   };
@@ -356,29 +329,32 @@ export const Dashboard: React.FC = () => {
     return 'bg-blue-950/70 text-blue-300 border-blue-900/50';
   };
 
+  const etiquetaRol =
+    usuario?.rol === 'evaluador_docente' ? 'Evaluador' : 'Administrador';
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* HEADER */}
       <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-20 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-bold text-white">
-            Community 360 — Dashboard Analítico Híbrido
+            Community 360 — Panel de Análisis de Comunidad
           </h1>
           <p className="text-xs text-slate-400">
-            Sesión: <span className="text-blue-400 font-semibold">{usuario?.username}</span> ({usuario?.rol}) · Modo Monitoreo Pasivo (CRUD vía API REST)
+            Sesión: <span className="text-blue-400 font-semibold">{usuario?.username}</span> · Perfil: {etiquetaRol}
           </p>
         </div>
 
         <div className="flex items-center gap-3">
           <div
             className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-              conectadoWS
+              enLinea
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                 : 'bg-red-500/10 border-red-500/30 text-red-400'
             }`}
           >
-            <Radio className={`w-3.5 h-3.5 ${conectadoWS ? 'animate-pulse' : ''}`} />
-            {conectadoWS ? 'WebSocket En Vivo' : 'WebSocket Desconectado'}
+            <Radio className={`w-3.5 h-3.5 ${enLinea ? 'animate-pulse' : ''}`} />
+            {enLinea ? 'En vivo' : 'Sin conexión'}
           </div>
 
           <button
@@ -393,36 +369,36 @@ export const Dashboard: React.FC = () => {
 
       <main className="max-w-7xl mx-auto p-6 space-y-8">
         {/* =================================================================== */}
-        {/* SECCIÓN A: INDICADORES DINÁMICOS Y GRÁFICAS EN TIEMPO REAL (WS)     */}
+        {/* SECCIÓN A: INDICADORES DE ACTIVIDAD EN TIEMPO REAL                  */}
         {/* =================================================================== */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <div className="flex items-center gap-2">
               <Activity className="w-5 h-5 text-emerald-400" />
               <h2 className="text-base font-bold text-white uppercase tracking-wide">
-                A. Indicadores Dinámicos en Tiempo Real (Firebase Firestore + WebSockets)
+                A. Actividad de la Comunidad en Tiempo Real
               </h2>
             </div>
             <span className="text-xs text-slate-400">
-              Recálculo automático ante POST, PUT y DELETE
+              Actualización automática en vivo
             </span>
           </div>
 
-          {/* 4 KPIs Dinámicos con Fórmula Matemática Documentada */}
+          {/* 4 KPIs Principales */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <p className="text-xs uppercase tracking-wider text-slate-400">
-                Volumen de Interacciones (N)
+                Volumen de Interacciones
               </p>
               <p className="text-3xl font-bold text-white mt-2">{kpisDinamicos.totalN}</p>
-              <p className="text-[11px] font-mono text-blue-400 mt-2 bg-slate-950/80 px-2 py-1 rounded border border-slate-800">
-                N = |interacciones_validas|
+              <p className="text-xs text-slate-500 mt-2">
+                Mensajes, comentarios y reacciones
               </p>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <p className="text-xs uppercase tracking-wider text-slate-400">
-                Sentimiento Promedio (S̄)
+                Sentimiento Promedio
               </p>
               <p
                 className={`text-3xl font-bold mt-2 ${
@@ -431,8 +407,8 @@ export const Dashboard: React.FC = () => {
               >
                 {kpisDinamicos.sentimientoPromedio.toFixed(3)}
               </p>
-              <p className="text-[11px] font-mono text-blue-400 mt-2 bg-slate-950/80 px-2 py-1 rounded border border-slate-800">
-                S̄ = (1 / N) · Σ sᵢ  ∈ [-1, 1]
+              <p className="text-xs text-slate-500 mt-2">
+                Escala general de -1 (negativo) a +1 (positivo)
               </p>
             </div>
 
@@ -443,21 +419,21 @@ export const Dashboard: React.FC = () => {
               <p className="text-3xl font-bold text-emerald-400 mt-2">
                 {kpisDinamicos.tasaPositiva.toFixed(1)}%
               </p>
-              <p className="text-[11px] font-mono text-blue-400 mt-2 bg-slate-950/80 px-2 py-1 rounded border border-slate-800">
-                T_pos = (N(sᵢ &gt; 0.2) / N) × 100
+              <p className="text-xs text-slate-500 mt-2">
+                Participaciones con valoración favorable
               </p>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <p className="text-xs uppercase tracking-wider text-slate-400">
-                Densidad Textual Promedia
+                Extensión Promedio de Mensaje
               </p>
               <p className="text-3xl font-bold text-amber-400 mt-2">
                 {kpisDinamicos.densidadTextual.toFixed(1)}{' '}
-                <span className="text-sm font-normal text-slate-400">chars</span>
+                <span className="text-sm font-normal text-slate-400">caracteres</span>
               </p>
-              <p className="text-[11px] font-mono text-blue-400 mt-2 bg-slate-950/80 px-2 py-1 rounded border border-slate-800">
-                L̄ = (1 / N_txt) · Σ len(textoⱼ)
+              <p className="text-xs text-slate-500 mt-2">
+                Longitud media en publicaciones con texto
               </p>
             </div>
           </div>
@@ -469,7 +445,7 @@ export const Dashboard: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <BarChart3 className="w-5 h-5 text-blue-400" />
                   <h3 className="text-sm font-semibold text-white">
-                    Distribución Dinámica por Canal de Comunicación
+                    Participación por Canal de Comunicación
                   </h3>
                 </div>
                 <span className="text-xs text-slate-400">Actualización en vivo</span>
@@ -501,7 +477,7 @@ export const Dashboard: React.FC = () => {
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <h3 className="text-sm font-semibold text-white mb-4">
-                Proporción por Tipo de Interacción
+                Proporción por Tipo de Participación
               </h3>
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -537,13 +513,13 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Mapa de Calor Dinámico (Canal x Tema) */}
+          {/* Mapa de Calor (Canal x Tema) */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
                 <Flame className="w-5 h-5 text-orange-400" />
                 <h3 className="text-sm font-semibold text-white">
-                  Mapa de Calor en Tiempo Real: Intensidad por Canal × Tema
+                  Mapa de Calor: Intensidad por Canal y Tema
                 </h3>
               </div>
               <span className="text-xs text-slate-400">
@@ -552,7 +528,7 @@ export const Dashboard: React.FC = () => {
             </div>
 
             {mapaCalor.canales.length === 0 ? (
-              <p className="text-sm text-slate-500">Sin datos disponibles para la matriz.</p>
+              <p className="text-sm text-slate-500">Sin datos disponibles por el momento.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-center border-collapse">
@@ -602,22 +578,22 @@ export const Dashboard: React.FC = () => {
         </section>
 
         {/* =================================================================== */}
-        {/* SECCIÓN B: VISUALIZACIONES HISTÓRICAS MEDIANTE API REST (MYSQL)     */}
+        {/* SECCIÓN B: RESUMEN HISTÓRICO DE LA COMUNIDAD                        */}
         {/* =================================================================== */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <div className="flex items-center gap-2">
-              <Database className="w-5 h-5 text-blue-400" />
+              <TrendingUp className="w-5 h-5 text-blue-400" />
               <h2 className="text-base font-bold text-white uppercase tracking-wide">
-                B. Visualizaciones Históricas de Comunidad (Aiven for MySQL vía REST)
+                B. Resumen Histórico de Miembros
               </h2>
             </div>
             <span className="text-xs text-slate-400">
-              Endpoint: GET /api/usuarios/resumen
+              Datos consolidados del padrón comunitario
             </span>
           </div>
 
-          {/* Tarjetas Resumen Histórico MySQL */}
+          {/* Tarjetas Resumen Histórico */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <div className="flex items-center justify-between text-slate-400 text-xs uppercase">
@@ -639,7 +615,7 @@ export const Dashboard: React.FC = () => {
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <div className="flex items-center justify-between text-slate-400 text-xs uppercase">
-                <span>Con Consentimiento Geo</span>
+                <span>Con Consentimiento de Ubicación</span>
                 <Shield className="w-4 h-4 text-amber-400" />
               </div>
               <p className="text-2xl font-bold text-amber-400 mt-2">
@@ -658,11 +634,11 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Gráficas Históricas de MySQL (Barras por Plataforma + Dona por Estatus) */}
+          {/* Gráficas Históricas */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5">
               <h3 className="text-sm font-semibold text-white mb-4">
-                Distribución Histórica de Usuarios por Plataforma Principal (MySQL)
+                Distribución Histórica de Usuarios por Plataforma Principal
               </h3>
               <div className="h-60 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -690,13 +666,13 @@ export const Dashboard: React.FC = () => {
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
               <h3 className="text-sm font-semibold text-white mb-4">
-                Estatus Histórico de Membresía (MySQL)
+                Estatus Histórico de Membresía
               </h3>
               <div className="h-60 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={datosEstatusMySQL}
+                      data={datosEstatusHistorico}
                       dataKey="value"
                       nameKey="name"
                       cx="50%"
@@ -705,7 +681,7 @@ export const Dashboard: React.FC = () => {
                       outerRadius={76}
                       paddingAngle={4}
                     >
-                      {datosEstatusMySQL.map((_, idx) => (
+                      {datosEstatusHistorico.map((_, idx) => (
                         <Cell
                           key={`cell-est-${idx}`}
                           fill={COLORES_ESTATUS[idx % COLORES_ESTATUS.length]}
@@ -728,23 +704,23 @@ export const Dashboard: React.FC = () => {
         </section>
 
         {/* =================================================================== */}
-        {/* BITÁCORA DE AUDITORÍA HTTP / WEBSOCKETS + REGISTROS RECIENTES       */}
+        {/* ACTIVIDAD RECIENTE Y ÚLTIMAS PARTICIPACIONES                        */}
         {/* =================================================================== */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Bitácora de Evidencias HTTP y Eventos WebSocket */}
+          {/* Actividad Reciente */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <Bell className="w-5 h-5 text-blue-400" />
                 <h3 className="text-sm font-semibold text-white">
-                  Bitácora de Peticiones HTTP y Eventos en Vivo
+                  Actividad Reciente en la Comunidad
                 </h3>
               </div>
-              <span className="text-xs text-slate-400">Auditoría REST / WS</span>
+              <span className="text-xs text-slate-400">Eventos en vivo</span>
             </div>
 
             <ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
-              {bitacora.map((ev) => (
+              {actividad.map((ev) => (
                 <li
                   key={ev.id}
                   className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 text-xs space-y-1"
@@ -753,16 +729,14 @@ export const Dashboard: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span
                         className={`px-2 py-0.5 rounded font-semibold border ${badgeColor(
-                          ev.accion
+                          ev.categoria
                         )}`}
                       >
-                        {ev.accion}
+                        {ev.categoria}
                       </span>
-                      <span className="font-mono text-slate-300">{ev.metodoHttp}</span>
+                      <span className="font-medium text-slate-200">{ev.titulo}</span>
                     </div>
-                    <span className="font-mono text-emerald-400 font-semibold">
-                      {ev.codigoHttp} · {ev.hora}
-                    </span>
+                    <span className="text-slate-400">{ev.hora}</span>
                   </div>
                   <p className="text-slate-400">{ev.detalle}</p>
                 </li>
@@ -770,27 +744,27 @@ export const Dashboard: React.FC = () => {
             </ul>
           </div>
 
-          {/* Últimas 10 Interacciones Válidas en Firestore (Solo lectura) */}
+          {/* Últimas 10 Interacciones */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <MessageSquare className="w-5 h-5 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-white">
-                  Últimas Interacciones en Tiempo Real (Solo Lectura)
+                  Últimas Interacciones en Tiempo Real
                 </h3>
               </div>
-              <span className="text-xs text-slate-400">Top 10 recientes</span>
+              <span className="text-xs text-slate-400">10 más recientes</span>
             </div>
 
             <div className="overflow-x-auto max-h-80">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 uppercase">
-                    <th className="py-2 px-2">ID</th>
+                    <th className="py-2 px-2">Folio</th>
                     <th className="py-2 px-2">Canal</th>
                     <th className="py-2 px-2">Tema</th>
-                    <th className="py-2 px-2">Texto</th>
-                    <th className="py-2 px-2 text-right">Sent.</th>
+                    <th className="py-2 px-2">Mensaje</th>
+                    <th className="py-2 px-2 text-right">Sentimiento</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
